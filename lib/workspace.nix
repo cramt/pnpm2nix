@@ -438,6 +438,30 @@
       else
         echo "warning: dist dir ${app.path}/${distDir} not found; copying app dir as-is"
         cp -r "${app.path}/." $out/
+        # Workspace dependencies are relative links into the workspace
+        # (node_modules/@repo/x -> ../../../../packages/x), which dangle once the
+        # app dir is copied out on its own. Vendor every workspace importer the
+        # app reaches under $out/.p2n-workspace/<path>, and point the links there
+        # relatively so $out stays relocatable. Store links are absolute and
+        # stay as they are.
+        p2nVendorWorkspaceLinks() {
+          local srcDir=$1 outDir=$2 link target rel dest
+          [ -d "$srcDir/node_modules" ] || return 0
+          while IFS= read -r link; do
+            target=$(realpath -e "$srcDir/$link" 2>/dev/null) || continue
+            case "$target" in "$PWD"/*) ;; *) continue ;; esac
+            rel=''${target#"$PWD"/}
+            dest="$out/.p2n-workspace/$rel"
+            if [ ! -e "$dest" ]; then
+              mkdir -p "$dest"
+              cp -r "$target/." "$dest/"
+              p2nVendorWorkspaceLinks "$target" "$dest"
+            fi
+            rm "$outDir/$link"
+            ln -s "$(realpath -m --relative-to="$(dirname "$outDir/$link")" "$dest")" "$outDir/$link"
+          done < <(cd "$srcDir" && find node_modules -mindepth 1 -maxdepth 2 -type l ! -path 'node_modules/.pnpm' ! -path 'node_modules/.bin/*')
+        }
+        p2nVendorWorkspaceLinks "$PWD/${app.path}" "$out"
       fi
       runHook postInstall
     '';
